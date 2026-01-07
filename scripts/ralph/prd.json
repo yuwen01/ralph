@@ -1,0 +1,17 @@
+{
+  "branchName": "ralph/feature",
+  "userStories": [
+    {
+      "id": "US-001",
+      "title": "Example story - replace with your task",
+      "acceptanceCriteria": [
+        "Criterion 1",
+        "Criterion 2",
+        "typecheck passes"
+      ],
+      "priority": 1,
+      "passes": false,
+      "notes": ""
+    }
+  ]
+}
