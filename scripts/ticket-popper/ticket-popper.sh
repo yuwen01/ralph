@@ -25,6 +25,7 @@ The script expects:
   - `tk` available in PATH
   - `.tickets/` in the current repo
   - `claude` available in PATH
+  - a clean git worktree before starting
 EOF
 }
 
@@ -39,6 +40,31 @@ die() {
 
 ticket_status() {
   tk show "$1" | awk -F': ' '/^status: / { print $2; exit }'
+}
+
+ticket_title() {
+  tk show "$1" | awk '/^# / { sub(/^# /, ""); print; exit }'
+}
+
+git_worktree_clean() {
+  [[ -z "$(git status --short)" ]]
+}
+
+commit_completed_ticket() {
+  local ticket_id=$1
+  local title commit_title
+
+  if git_worktree_clean; then
+    log "ticket=$ticket_id closed with no git changes to commit"
+    return 0
+  fi
+
+  title="$(ticket_title "$ticket_id")"
+  commit_title=${title:-completed ticket}
+
+  git add -A
+  git commit -m "feat: $ticket_id - $commit_title" >/dev/null
+  log "committed ticket=$ticket_id"
 }
 
 claim_next_ticket() {
@@ -123,6 +149,7 @@ if [[ ${1:-} == "--help" || ${1:-} == "-h" ]]; then
   exit 0
 fi
 
+command -v git >/dev/null 2>&1 || die "git is required"
 command -v tk >/dev/null 2>&1 || die "tk is required"
 command -v claude >/dev/null 2>&1 || die "claude is required"
 [[ -d .tickets ]] || die "no .tickets directory found in $(pwd)"
@@ -142,6 +169,9 @@ ALLOWED_TOOLS=${TICKET_POPPER_ALLOWED_TOOLS:-}
 if ! [[ "$MAX_TICKETS" =~ ^[0-9]+$ ]]; then
   die "TICKET_POPPER_MAX_TICKETS must be a non-negative integer"
 fi
+
+git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "current directory is not a git repository"
+git_worktree_clean || die "git worktree must be clean before starting ticket-popper"
 
 processed=0
 
@@ -172,6 +202,9 @@ while true; do
 
   if run_claude_for_ticket "$output_file" "$prompt_file"; then
     status="$(ticket_status "$ticket_id")"
+    if [[ "$status" == "closed" ]]; then
+      commit_completed_ticket "$ticket_id"
+    fi
     log "Claude finished ticket=$ticket_id status=$status"
     rm -f "$ticket_snapshot" "$prompt_file" "$output_file"
     continue
