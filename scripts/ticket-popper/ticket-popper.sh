@@ -69,6 +69,17 @@ commit_completed_ticket() {
   log "committed ticket=$ticket_id"
 }
 
+restore_ticket_if_claim_stale() {
+  local ticket_id=$1
+  local status
+
+  status="$(ticket_status "$ticket_id")"
+  if [[ "$status" == "in_progress" ]]; then
+    tk reopen "$ticket_id" >/dev/null
+    log "restored ticket=$ticket_id to open after failed run"
+  fi
+}
+
 claim_next_ticket() {
   local ready_args=(ready)
   local line ticket_id status
@@ -250,11 +261,13 @@ while true; do
 
   exit_code=$?
   if usage_limit_hit "$output_file"; then
+    restore_ticket_if_claim_stale "$ticket_id"
     log "Claude stopped due to usage limits while working on ticket=$ticket_id"
     rm -f "$ticket_snapshot" "$prompt_file" "$output_file"
     exit 0
   fi
 
+  restore_ticket_if_claim_stale "$ticket_id"
   status="$(ticket_status "$ticket_id")"
   log "Claude failed for ticket=$ticket_id exit_code=$exit_code status=$status"
   rm -f "$ticket_snapshot" "$prompt_file" "$output_file"
