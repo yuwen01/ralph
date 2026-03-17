@@ -14,6 +14,8 @@ Environment:
   TICKET_POPPER_CLAUDE_MODEL        Optional Claude model override
   TICKET_POPPER_CLAUDE_EFFORT       Effort level: low|medium|high (default: high)
   TICKET_POPPER_MAX_TICKETS         Stop after this many tickets (0 = unlimited)
+  TICKET_POPPER_CLAUDE_RETRIES      Retry count for transient Claude failures (default: 3)
+  TICKET_POPPER_RETRY_DELAY_SECONDS Base delay between retries in seconds (default: 5)
   TICKET_POPPER_ASSIGNEE            Optional `tk ready -a` filter
   TICKET_POPPER_TYPE                Optional `tk ready -T` filter
   TICKET_POPPER_PERMISSION_MODE     Claude permission mode (default: bypassPermissions)
@@ -105,6 +107,14 @@ usage_limit_hit() {
     "$file"
 }
 
+retryable_claude_error() {
+  local file=$1
+
+  grep -Eqi \
+    'API Error: 5[0-9]{2}|internal server error|service unavailable|bad gateway|gateway timeout|temporarily unavailable|overloaded|timeout|timed out|ECONNRESET|socket hang up|connection reset|network error' \
+    "$file"
+}
+
 build_user_prompt() {
   local ticket_id=$1
   local ticket_file=$2
@@ -121,6 +131,9 @@ run_claude_for_ticket() {
   local output_file=$1
   local prompt_file=$2
   local -a claude_args
+  local attempt=1
+  local max_attempts=$((CLAUDE_RETRIES + 1))
+  local delay
 
   claude_args=(
     --print
@@ -137,11 +150,26 @@ run_claude_for_ticket() {
     claude_args+=(--allowedTools "$ALLOWED_TOOLS")
   fi
 
-  if cat "$prompt_file" | claude "${claude_args[@]}" 2>&1 | tee "$output_file"; then
-    return 0
-  fi
+  while true; do
+    : >"$output_file"
 
-  return $?
+    if cat "$prompt_file" | claude "${claude_args[@]}" 2>&1 | tee "$output_file"; then
+      return 0
+    fi
+
+    if usage_limit_hit "$output_file"; then
+      return 1
+    fi
+
+    if (( attempt >= max_attempts )) || ! retryable_claude_error "$output_file"; then
+      return 1
+    fi
+
+    delay=$((RETRY_DELAY_SECONDS * attempt))
+    log "Claude hit a retryable error; retrying attempt=$((attempt + 1))/$max_attempts after ${delay}s"
+    sleep "$delay"
+    attempt=$((attempt + 1))
+  done
 }
 
 if [[ ${1:-} == "--help" || ${1:-} == "-h" ]]; then
@@ -161,6 +189,8 @@ PROMPT_FILE=${TICKET_POPPER_PROMPT_FILE:-"$SCRIPT_DIR/prompt.md"}
 CLAUDE_MODEL=${TICKET_POPPER_CLAUDE_MODEL:-}
 CLAUDE_EFFORT=${TICKET_POPPER_CLAUDE_EFFORT:-high}
 MAX_TICKETS=${TICKET_POPPER_MAX_TICKETS:-0}
+CLAUDE_RETRIES=${TICKET_POPPER_CLAUDE_RETRIES:-3}
+RETRY_DELAY_SECONDS=${TICKET_POPPER_RETRY_DELAY_SECONDS:-5}
 ASSIGNEE_FILTER=${TICKET_POPPER_ASSIGNEE:-}
 TYPE_FILTER=${TICKET_POPPER_TYPE:-}
 PERMISSION_MODE=${TICKET_POPPER_PERMISSION_MODE:-bypassPermissions}
@@ -168,6 +198,14 @@ ALLOWED_TOOLS=${TICKET_POPPER_ALLOWED_TOOLS:-}
 
 if ! [[ "$MAX_TICKETS" =~ ^[0-9]+$ ]]; then
   die "TICKET_POPPER_MAX_TICKETS must be a non-negative integer"
+fi
+
+if ! [[ "$CLAUDE_RETRIES" =~ ^[0-9]+$ ]]; then
+  die "TICKET_POPPER_CLAUDE_RETRIES must be a non-negative integer"
+fi
+
+if ! [[ "$RETRY_DELAY_SECONDS" =~ ^[0-9]+$ ]]; then
+  die "TICKET_POPPER_RETRY_DELAY_SECONDS must be a non-negative integer"
 fi
 
 git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "current directory is not a git repository"
